@@ -14,7 +14,7 @@ h1 { margin: 0; font-size: 28px; letter-spacing: .5px; }
 .key-pill { border: 1px solid var(--border); border-radius: 999px; padding: 6px 14px; font-size: 13px; color: var(--muted); }
 .key-pill.on { color: var(--good); border-color: var(--good); }
 main { max-width: 1020px; margin: 0 auto; padding: 20px 16px 40px; display: grid; gap: 16px; }
-.card, .search-card { background: var(--card); border: 1px solid var(--border); border-radius: 14px; padding: 20px; }
+.card, .search-card { background: var(--card); border: 1px solid var(--border); border-radius: 14px; padding: 20px; overflow-x: auto; }
 .search-card label { font-weight: 600; display: block; margin-bottom: 8px; }
 .search-row, .key-row, .wallet-row { display: flex; gap: 10px; flex-wrap: wrap; }
 input[type=text], input[type=password] { flex: 1; min-width: 220px; background: var(--card2); border: 1px solid var(--border); color: var(--text); border-radius: 10px; padding: 12px 14px; font-size: 15px; }
@@ -46,7 +46,7 @@ th { color: var(--muted); font-weight: 600; }
 .verdict.avoid { background: #450a0a; border-color: #991b1b; }
 .verdict h2 { margin: 0 0 6px; }
 .verdict p { margin: 4px 0; }
-.memo { background: var(--card2); border: 1px solid var(--border); border-radius: 10px; padding: 16px; white-space: pre-wrap; font-size: 14px; }
+.memo { background: var(--card2); border: 1px solid var(--border); border-radius: 10px; padding: 16px; white-space: pre-wrap; font-size: 14px; overflow-wrap: anywhere; }
 .memo a { color: var(--accent2); }
 .memo-actions { margin-top: 12px; display: flex; gap: 10px; flex-wrap: wrap; }
 .coin-head { display: flex; gap: 16px; align-items: center; flex-wrap: wrap; }

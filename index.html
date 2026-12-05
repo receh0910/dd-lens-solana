@@ -76,6 +76,20 @@
   </section>
 
   <section class="card">
+    <h2>Agent watchlist &amp; auto-scan</h2>
+    <p class="muted">DD Lens works on its own, not just when you type. Add a token to the watchlist and it re-checks it every 10 minutes, flagging any verdict change. Or scan the trending list in one go — one token at a time, to respect the free-tier rate limit.</p>
+    <div class="wallet-row">
+      <button id="scanTrending" class="btn-primary">Scan trending now</button>
+      <button id="addWatch" class="btn">Add current token to watchlist</button>
+      <button id="recheckWatch" class="btn">Re-check watchlist now</button>
+    </div>
+    <div id="scanStatus" class="status"></div>
+    <div id="scanResults"></div>
+    <h3 style="margin-top:16px">Watchlist</h3>
+    <div id="watchlist"></div>
+  </section>
+
+  <section class="card">
     <h2>Your Solana wallet</h2>
     <p class="muted">Connect Phantom to value your SPL holdings with live CoinGecko prices. Read-only — the app never asks you to sign a transaction.</p>
     <div class="wallet-row">

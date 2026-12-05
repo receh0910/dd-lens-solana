@@ -7,12 +7,13 @@ data from the CoinGecko API, runs a deterministic due-diligence engine over it, 
 writes a short memo in which **every figure links to the data behind it**.
 Nothing is invented: a check the data cannot answer is shown as *Unknown* — never guessed.
 
-- **Live demo:** https://receh0910.github.io/dd-lens-solana/ *(GitHub Pages — enable in repo Settings → Pages if the link is not live yet)*
-- **Demo video (≤3 min):** *(link added before submission — recorded from the live demo)*
-- **Built:** 5–6 Dec 2026, during the hackathon window. No code predates 1 Dec 2026.
+- **Live demo:** https://receh0910.github.io/dd-lens-solana/
+- **Demo video (≤3 min):** `dd-lens-demo.mp4` — walkthrough: the problem → live BONK analysis → sourced memo → watchlist auto-scan. (YouTube/Loom link added at submission time; the MP4 is in this repo.)
+- **Built:** 5–6 Dec 2026, during the hackathon window. This is a new project — no code predates 1 Dec 2026.
 
 ## Screenshots
 
+![DD Lens — landing, watchlist & auto-scan](screenshots/landing.png)
 ![DD Lens — BONK analysis](screenshots/bonk-analysis.png)
 ![DD Lens — memo with sourced figures](screenshots/memo.png)
 
@@ -55,15 +56,28 @@ only in the visitor's own browser local storage and is sent only to
 | Same-category comparables | `GET /coins/markets?category=solana-ecosystem` | No |
 | Trending strip | `GET /search/trending` | No |
 | Onchain token info | `GET /onchain/networks/solana/tokens/{address}` | Yes (Analyst) |
+| Onchain security flags (mint/freeze authority, honeypot, GT score, developer holding, holder distribution) | `GET /onchain/networks/solana/tokens/{address}/info` | Yes (Analyst) |
 | Onchain pools | `GET /onchain/networks/solana/tokens/{address}/pools` | Yes (Analyst) |
 | Top holders | `GET /onchain/networks/solana/tokens/{address}/top_holders` | Yes (Analyst) |
 
 The scoring engine is deterministic rules over this live data — market-cap size,
 24h volume / market cap, drawdown from ATH, liquidity score, circulating-supply
-share, 30-day volatility, holder concentration and top-pool liquidity. Verdicts:
+share, 30-day volatility, holder concentration and top-pool liquidity, plus
+security flags from the Onchain `/info` endpoint (mint authority, freeze
+authority, honeypot flag, GeckoTerminal score, developer holding). Mint/freeze
+authority still live is a warning, not an automatic fail — stablecoins and
+bridged tokens legitimately keep a mint authority — and stablecoins are
+calibrated separately (high volume, issuer-held authorities and concentrated
+issuer reserves are normal for them, not red flags). Verdicts:
 **PASS** (worth a deeper look) / **CAUTION** (mixed signals) / **AVOID**
 (multiple red flags). The memo is exportable as Markdown, with every figure
 hyperlinked to its CoinGecko source page.
+
+**Agent behaviour (not just a form):** add a token to the watchlist and DD Lens
+re-checks it on its own every 10 minutes, flagging any verdict change; "Scan
+trending now" sweeps the trending list one token at a time and lists each
+verdict. Both run entirely in the browser, throttled to respect the free-tier
+rate limit.
 
 Data is attributed wherever it is shown, per the CoinGecko attribution guide:
 "Data by CoinGecko API" in the header area, on each section, and in the footer.
@@ -78,8 +92,8 @@ Data is attributed wherever it is shown, per the CoinGecko attribution guide:
    GeckoTerminal's Solana pages.
 3. **Phantom wallet connect (read-only).** Connect a Solana wallet to value your
    SPL holdings: token accounts are read via the public Solana RPC
-   (`getTokenAccountsByOwner`) and priced with live CoinGecko prices. The app
-   never asks for a signature or a transaction.
+   (`getTokenAccountsByOwner`, SPL Token + Token-2022 programs) and priced with
+   live CoinGecko prices. The app never asks for a signature or a transaction.
 
 ## Project structure
 
@@ -94,18 +108,19 @@ styles.css   — styling (no framework)
 
 | Criterion | Score | Why |
 |---|---|---|
-| Usefulness | 8/10 | Real problem: "should I look closer at this Solana token?" — answered in one screen, with sources. |
-| CoinGecko data at work | 8/10 | Data drives everything; onchain mode unlocks the deep checks. Free-mode still fully works. |
-| Execution | 8/10 | Verified end-to-end 5 Dec (jsdom + live API): BONK → CAUTION/13 checks, USDC mint → PASS, garbage → clean error. |
-| Solana integration | 8/10 | Solana-only analysis, onchain Solana data, Phantom read-only wallet valuation. |
-| Design and demo | 7/10 | Clean one-page UX, 30-day chart, exportable memo. Demo video recorded from the live demo. |
-| **Overall** | **~8/10** | Meets the bar; onchain depth depends on the Analyst key (applied for 5 Dec). |
+| Usefulness | 8/10 | Real problem: "should I look closer at this Solana token?" — answered in one screen, with sources; plus a watchlist that keeps watching on its own. |
+| CoinGecko data at work | 9/10 | Data drives everything: free endpoints + onchain token/pools/top-holders/info (security flags, GT score, holder distribution). Nothing is invented — unanswerable checks show *Unknown*. |
+| Execution | 8/10 | Verified end-to-end 6 Dec (25 fixture tests + 21 live headless-browser checks, free mode and Analyst-key mode): BONK → CAUTION free / AVOID with key data, USDC mint → PASS, PEPE (Ethereum) rejected, garbage input → clean error, auto-scan + watchlist work, mobile 390px has no horizontal overflow. |
+| Solana integration | 8/10 | Solana-only analysis, onchain Solana data, Phantom read-only wallet valuation (SPL Token + Token-2022). |
+| Design and demo | 8/10 | Clean one-page UX, 30-day chart, exportable memo, 3 screenshots, demo video. |
+| **Overall** | **~8/10** | Meets the bar. Honest limits: no MCP server or Blinks (competitors SolGuard/SolSentinel have them — out of scope for a static site with no backend); free-tier rate limits mean ambiguous tickers can hit 429 (mitigated with one retry + capped detail lookups). |
 
 ## Known limits
 
 - Free CoinGecko tier is rate-limited (5–15 calls/min); the app caches coin
-  details per session and shows a clear message on HTTP 429.
-- Holder-concentration and pool-liquidity checks need the Analyst key; without
+  details per session, caps detail lookups for ambiguous tickers, retries once
+  on 429, and shows a clear message if the limit is still hit.
+- Holder-concentration, pool-liquidity and security-flag checks need the Analyst key; without
   it they honestly show *Unknown*.
 - Wallet valuation covers the first 25 SPL accounts and tokens CoinGecko prices.
 
