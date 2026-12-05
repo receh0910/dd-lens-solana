@@ -1,0 +1,115 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>DD Lens — Solana Token Due-Diligence Agent</title>
+<meta name="description" content="A due-diligence agent for Solana tokens. Every figure in the memo links back to its CoinGecko API source.">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<header class="top">
+  <div class="brand">
+    <div class="logo">◉</div>
+    <div>
+      <h1>DD Lens</h1>
+      <p class="tag">Solana token due-diligence agent — every number traceable to its source.</p>
+    </div>
+  </div>
+  <div class="key-pill" id="keyPill" title="CoinGecko API key status">No API key — free data mode</div>
+</header>
+
+<main>
+  <section class="search-card">
+    <label for="q">Token ticker or Solana mint address</label>
+    <div class="search-row">
+      <input id="q" type="text" placeholder="e.g. BONK, JUP, RAY — or a mint address" autocomplete="off" spellcheck="false">
+      <button id="go" class="btn-primary">Analyse</button>
+    </div>
+    <div class="examples">
+      Try:
+      <button data-q="BONK">BONK</button>
+      <button data-q="JUP">JUP</button>
+      <button data-q="RAY">RAY</button>
+      <button data-q="WIF">WIF</button>
+      <button data-q="POPCAT">POPCAT</button>
+      <button data-q="ORCA">ORCA</button>
+    </div>
+    <p class="hint">Free CoinGecko data works with no key. Add your complimentary Analyst key in Settings to unlock onchain data (pools, top holders, token info).</p>
+    <div id="status" class="status" role="status"></div>
+  </section>
+
+  <section id="results" class="hidden">
+    <div id="coinHead"></div>
+    <div id="verdict" class="verdict"></div>
+    <div class="grid">
+      <div class="card">
+        <h2>Price — last 30 days</h2>
+        <div id="chart"></div>
+        <p class="src">Source: <a id="chartSrc" href="#" target="_blank" rel="noopener">CoinGecko market chart</a></p>
+      </div>
+      <div class="card">
+        <h2>Due-diligence checks</h2>
+        <table id="checks"><tbody></tbody></table>
+        <p class="src">Every value links to its CoinGecko source. “Unknown” means the data needs an Analyst key — it is never guessed.</p>
+      </div>
+    </div>
+    <div class="grid">
+      <div class="card">
+        <h2>Same-category comparables</h2>
+        <div id="comparables"></div>
+        <p class="src">Source: <a href="https://www.coingecko.com/en/categories/solana-ecosystem" target="_blank" rel="noopener">CoinGecko — Solana Ecosystem category</a></p>
+      </div>
+      <div class="card">
+        <h2>Onchain (Solana)</h2>
+        <div id="onchain"></div>
+      </div>
+    </div>
+    <div class="card">
+      <h2>Memo</h2>
+      <div id="memo" class="memo"></div>
+      <div class="memo-actions">
+        <button id="copyMemo" class="btn">Copy memo as Markdown</button>
+        <button id="dlMemo" class="btn">Download memo (.md)</button>
+      </div>
+    </div>
+  </section>
+
+  <section class="card">
+    <h2>Your Solana wallet</h2>
+    <p class="muted">Connect Phantom to value your SPL holdings with live CoinGecko prices. Read-only — the app never asks you to sign a transaction.</p>
+    <div class="wallet-row">
+      <button id="connectWallet" class="btn">Connect Phantom wallet</button>
+      <span id="walletAddr" class="muted"></span>
+    </div>
+    <div id="holdings"></div>
+  </section>
+
+  <section class="card">
+    <h2>Trending now</h2>
+    <div id="trending" class="trending"></div>
+    <p class="src">Source: <a href="https://www.coingecko.com/en/trending-crypto" target="_blank" rel="noopener">CoinGecko trending</a></p>
+  </section>
+
+  <section class="card settings">
+    <h2>Settings — CoinGecko API key (optional)</h2>
+    <p class="muted">Paste your complimentary Analyst key (from the hackathon access form). It is stored only in this browser's local storage and is sent only to <code>api.coingecko.com</code> / <code>pro-api.coingecko.com</code>. It is never committed, logged, or shared. Leave it empty to use free public data.</p>
+    <div class="key-row">
+      <input id="apiKey" type="password" placeholder="CG-... (optional)" autocomplete="off" spellcheck="false">
+      <button id="saveKey" class="btn">Save key</button>
+      <button id="testKey" class="btn">Test key</button>
+      <button id="clearKey" class="btn danger">Remove key</button>
+    </div>
+    <div id="keyStatus" class="status"></div>
+    <p class="muted">No key yet? Claim the free Analyst key for the Long Tail hackathon: <a href="https://tally.so/r/4arjxO" target="_blank" rel="noopener">tally.so/r/4arjxO</a> (closes 12 Dec 2026, 23:59 UTC).</p>
+  </section>
+</main>
+
+<footer>
+  <p>Data by <a href="https://www.coingecko.com/en/api" target="_blank" rel="noopener">CoinGecko API</a> · Built for the Long Tail Hackathon on Solana (1–15 Dec 2026) · DD Lens is a research tool, not financial advice. Do your own research.</p>
+  <p><a href="https://github.com/receh0910/dd-lens-solana" target="_blank" rel="noopener">GitHub — receh0910/dd-lens-solana</a></p>
+</footer>
+
+<script src="app.js"></script>
+</body>
+</html>

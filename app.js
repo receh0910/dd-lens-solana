@@ -1,0 +1,417 @@
+/* DD Lens — Solana Token Due-Diligence Agent
+ * Data: CoinGecko API (free public endpoints work with no key;
+ * onchain endpoints need the complimentary Analyst key).
+ * Scoring engine: deterministic rules over live data. Nothing is invented:
+ * a check that cannot be answered from data is shown as "Unknown", never guessed.
+ * Not financial advice.
+ */
+'use strict';
+
+const CG_PUBLIC = 'https://api.coingecko.com/api/v3';
+const CG_PRO = 'https://pro-api.coingecko.com/api/v3';
+const SOL_RPC = 'https://api.mainnet-beta.solana.com';
+const LS_KEY = 'ddlens_cg_key';
+
+const $ = (id) => document.getElementById(id);
+const fmtUSD = (n, dp = 2) => {
+  if (n == null || isNaN(n)) return '—';
+  // Small prices need more decimals; keep minimumFractionDigits <= maximumFractionDigits.
+  const max = (n !== 0 && Math.abs(n) < 1) ? 8 : dp;
+  const min = Math.min(dp, max);
+  return '$' + Number(n).toLocaleString('en-US', { maximumFractionDigits: max, minimumFractionDigits: min });
+};
+const fmtNum = (n) => n == null || isNaN(n) ? '—' : Number(n).toLocaleString('en-US');
+const fmtPct = (n) => n == null || isNaN(n) ? '—' : (n > 0 ? '+' : '') + n.toFixed(2) + '%';
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const cgCoinUrl = (id) => `https://www.coingecko.com/en/coins/${encodeURIComponent(id)}`;
+
+function getKey() { try { return localStorage.getItem(LS_KEY) || ''; } catch { return ''; } }
+
+/* One fetch helper. Without a key it uses the free public API; with a key it
+ * uses the Pro base + header (needed for onchain endpoints). */
+async function cg(path, { needKey = false } = {}) {
+  const key = getKey();
+  if (needKey && !key) { const e = new Error('API key required for onchain data'); e.code = 'NO_KEY'; throw e; }
+  const base = key ? CG_PRO : CG_PUBLIC;
+  const res = await fetch(base + path, { headers: key ? { 'x-cg-pro-api-key': key } : {} });
+  if (!res.ok) {
+    const e = new Error(`CoinGecko ${res.status} on ${path}`);
+    e.code = res.status; e.path = path; throw e;
+  }
+  return res.json();
+}
+
+const isMint = (s) => /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(s || '');
+
+/* Session cache for coin details (saves free-tier rate-limit budget). */
+const detailCache = new Map();
+async function coinDetail(id) {
+  if (detailCache.has(id)) return detailCache.get(id);
+  const d = await cg(`/coins/${id}?localization=false&tickers=false&market_data=true&community_data=false&developer_data=false&sparkline=false`);
+  detailCache.set(id, d);
+  return d;
+}
+
+/* Resolve user input (ticker or mint) to a CoinGecko coin that lives on Solana. */
+async function resolveToken(query) {
+  const q = query.trim();
+  if (!q) throw new Error('Enter a ticker or a Solana mint address.');
+  if (isMint(q)) {
+    // Contract lookup is free and works for most Solana tokens.
+    try {
+      const coin = await cg(`/coins/solana/contract/${q}`);
+      if (coin && coin.id) return { coin, mint: q };
+    } catch { /* fall through to search-by-mint below */ }
+    const s = await cg(`/search?query=${encodeURIComponent(q)}`);
+    if (s.coins && s.coins.length) {
+      const c = await coinDetail(s.coins[0].id);
+      return { coin: c, mint: q };
+    }
+    throw new Error('Mint address not found on CoinGecko. Check the address and try again.');
+  }
+  const s = await cg(`/search?query=${encodeURIComponent(q)}`);
+  const cands = (s.coins || []).slice(0, 5);
+  if (!cands.length) throw new Error(`No token found for "${q}".`);
+  // Prefer an exact-symbol match, then the highest-ranked candidate that is on Solana.
+  // Detail lookups are capped (free CoinGecko tier is rate-limited) and cached per session.
+  for (const c of cands) {
+    if (c.symbol && c.symbol.toLowerCase() === q.toLowerCase()) {
+      const d = await coinDetail(c.id);
+      if (d.platforms && d.platforms.solana) return { coin: d, mint: d.platforms.solana };
+      if (d.asset_platform_id === 'solana') return { coin: d, mint: null };
+    }
+  }
+  for (const c of cands.slice(0, 4)) {
+    const d = await coinDetail(c.id);
+    if (d.platforms && d.platforms.solana) return { coin: d, mint: d.platforms.solana };
+  }
+  throw new Error(`"${q}" exists on CoinGecko but not as a Solana token. DD Lens only analyses Solana tokens.`);
+}
+
+async function fetchExtras(coin) {
+  const out = { chart: null, comparables: [], onchain: null, onchainNote: '' };
+  try { out.chart = await cg(`/coins/${coin.id}/market_chart?vs_currency=usd&days=30&interval=daily`); } catch { /* chart optional */ }
+  try {
+    const list = await cg(`/coins/markets?vs_currency=usd&category=solana-ecosystem&order=market_cap_desc&per_page=6&page=1&price_change_percentage=24h,7d`);
+    out.comparables = (list || []).filter((c) => c.id !== coin.id).slice(0, 5);
+  } catch { /* comparables optional */ }
+  return out;
+}
+
+/* Onchain data — only attempted when an Analyst key is present. Every call is
+ * defensive: a missing endpoint is reported as unavailable, never faked. */
+async function fetchOnchain(mint) {
+  if (!mint) return { note: 'No Solana mint address for this token, so onchain lookup is not possible.' };
+  if (!getKey()) return { note: 'Onchain data needs a CoinGecko Analyst API key (free for hackathon builders). Add it in Settings — free endpoints are used meanwhile, nothing is guessed.' };
+  const out = { token: null, pools: [], holders: null, note: '' };
+  try { out.token = await cg(`/onchain/networks/solana/tokens/${mint}`, { needKey: true }); } catch (e) { out.note = `Token info unavailable (${e.message}).`; }
+  try {
+    const p = await cg(`/onchain/networks/solana/tokens/${mint}/pools`, { needKey: true });
+    out.pools = (p && p.data) || [];
+  } catch { /* pools optional */ }
+  try {
+    const h = await cg(`/onchain/networks/solana/tokens/${mint}/top_holders`, { needKey: true });
+    out.holders = h && h.data ? h.data : h;
+  } catch { out.holders = null; }
+  return out;
+}
+
+/* ---- Deterministic scoring engine ---------------------------------------
+ * Rules (documented, no LLM, no invented numbers):
+ *  drawdown from ATH, 24h volume / market cap, liquidity score, 30d volatility,
+ *  market-cap size, circulating-supply share, holder concentration (onchain),
+ *  top-pool liquidity (onchain). Each check links to its source.
+ *  Verdict: AVOID if >=2 bad, or 1 bad + >=2 warn. CAUTION if >=1 bad or >=3 warn.
+ *  Otherwise PASS ("worth a deeper look"). Always: not financial advice. */
+function buildChecks(coin, chart, onchain) {
+  const md = coin.market_data || {};
+  const checks = [];
+  const add = (label, value, verdict, source, sourceUrl) => checks.push({ label, value, verdict, source, sourceUrl });
+
+  const mcap = md.market_cap && md.market_cap.usd;
+  const fdv = md.fully_diluted_valuation && md.fully_diluted_valuation.usd;
+  const vol24 = md.total_volume && md.total_volume.usd;
+  const price = md.current_price && md.current_price.usd;
+  const ath = md.ath && md.ath.usd;
+  const drawdown = (ath && price) ? (price / ath - 1) * 100 : null;
+  add('Market cap', fmtUSD(mcap, 0), mcap == null ? 'unknown' : mcap < 1e5 ? 'bad' : mcap < 1e6 ? 'warn' : 'good',
+    'CoinGecko coin data', cgCoinUrl(coin.id));
+  add('Fully diluted valuation', fmtUSD(fdv, 0), fdv && mcap && fdv / mcap > 10 ? 'warn' : 'info',
+    'CoinGecko coin data', cgCoinUrl(coin.id));
+  const volRatio = (vol24 && mcap) ? vol24 / mcap * 100 : null;
+  add('24h volume / market cap', volRatio == null ? '—' : volRatio.toFixed(2) + '%',
+    volRatio == null ? 'unknown' : volRatio < 1 ? 'warn' : volRatio > 50 ? 'warn' : 'good',
+    'CoinGecko coin data', cgCoinUrl(coin.id));
+  add('Price change 24h', fmtPct(md.price_change_percentage_24h), 'info', 'CoinGecko coin data', cgCoinUrl(coin.id));
+  add('Price change 7d', fmtPct(md.price_change_percentage_7d), 'info', 'CoinGecko coin data', cgCoinUrl(coin.id));
+  add('Price change 30d', fmtPct(md.price_change_percentage_30d),
+    md.price_change_percentage_30d != null && md.price_change_percentage_30d < -50 ? 'warn' : 'info',
+    'CoinGecko coin data', cgCoinUrl(coin.id));
+  add('Drawdown from all-time high', drawdown == null ? '—' : fmtPct(drawdown),
+    drawdown == null ? 'unknown' : drawdown < -90 ? 'bad' : drawdown < -70 ? 'warn' : 'good',
+    'CoinGecko coin data', cgCoinUrl(coin.id));
+  const liq = md.liquidity_score;
+  add('CoinGecko liquidity score', liq == null ? '—' : Number(liq).toFixed(1) + ' / 100',
+    liq == null ? 'unknown' : liq < 20 ? 'bad' : liq < 60 ? 'warn' : 'good',
+    'CoinGecko coin data', cgCoinUrl(coin.id));
+  const circ = md.circulating_supply, tot = md.total_supply;
+  const circShare = (circ && tot) ? circ / tot * 100 : null;
+  add('Circulating supply share', circShare == null ? '—' : circShare.toFixed(1) + '% of total supply',
+    circShare == null ? 'unknown' : circShare < 10 ? 'bad' : circShare < 50 ? 'warn' : 'good',
+    'CoinGecko coin data', cgCoinUrl(coin.id));
+  let vola = null;
+  if (chart && chart.prices && chart.prices.length > 5) {
+    const ps = chart.prices.map((p) => p[1]);
+    const hi = Math.max(...ps), lo = Math.min(...ps);
+    vola = (hi - lo) / ps[ps.length - 1] * 100;
+  }
+  add('30-day price range (high−low)', vola == null ? '—' : vola.toFixed(0) + '% of current price',
+    vola == null ? 'unknown' : vola > 100 ? 'warn' : 'good',
+    'CoinGecko 30d market chart', cgCoinUrl(coin.id));
+  add('Market-cap rank', coin.market_cap_rank ? '#' + coin.market_cap_rank : '—', 'info',
+    'CoinGecko coin data', cgCoinUrl(coin.id));
+
+  // Onchain checks — only from real onchain data, otherwise Unknown.
+  const oc = onchain || {};
+  if (oc.holders && Array.isArray(oc.holders) && oc.holders.length) {
+    const top10 = oc.holders.slice(0, 10).reduce((a, h) => a + Number(h.attributes?.percentage ?? h.percentage ?? 0), 0);
+    add('Top-10 holders share', top10 ? top10.toFixed(1) + '%' : '—',
+      top10 > 50 ? 'bad' : top10 > 30 ? 'warn' : 'good',
+      'CoinGecko Onchain — top holders', `https://www.geckoterminal.com/solana/tokens/${coin.platforms?.solana || ''}`);
+  } else {
+    add('Top-10 holders share', 'Unknown — needs Analyst key', 'unknown',
+      'CoinGecko Onchain (key-gated)', 'https://docs.coingecko.com/reference/onchain-tokens-top-holders');
+  }
+  if (oc.pools && oc.pools.length) {
+    const top = oc.pools[0];
+    const reserve = top?.attributes?.reserve_in_usd;
+    add('Top pool liquidity', reserve != null ? fmtUSD(reserve, 0) : '—',
+      reserve == null ? 'unknown' : reserve < 5e4 ? 'bad' : reserve < 2.5e5 ? 'warn' : 'good',
+      'CoinGecko Onchain — pools', `https://www.geckoterminal.com/solana/tokens/${coin.platforms?.solana || ''}`);
+  } else {
+    add('Top pool liquidity', 'Unknown — needs Analyst key', 'unknown',
+      'CoinGecko Onchain (key-gated)', 'https://docs.coingecko.com/reference/onchain-tokens-pools');
+  }
+
+  const bad = checks.filter((c) => c.verdict === 'bad').length;
+  const warn = checks.filter((c) => c.verdict === 'warn').length;
+  const verdict = (bad >= 2 || (bad >= 1 && warn >= 2)) ? 'avoid' : (bad >= 1 || warn >= 3) ? 'caution' : 'pass';
+  return { checks, verdict, bad, warn };
+}
+
+/* ---- Rendering ---------------------------------------------------------- */
+let currentMemoMd = '';
+let currentCoin = null;
+
+function badge(v) {
+  const map = { good: 'good', warn: 'warn', bad: 'bad', info: 'info', unknown: 'unknown' };
+  const label = { good: 'OK', warn: 'Watch', bad: 'Risk', info: 'Info', unknown: 'Unknown' }[v] || v;
+  return `<span class="badge ${map[v] || 'info'}">${label}</span>`;
+}
+
+function renderChart(chart) {
+  const el = $('chart');
+  if (!chart || !chart.prices || chart.prices.length < 2) { el.innerHTML = '<p class="muted">Chart unavailable.</p>'; return; }
+  const pts = chart.prices;
+  const xs = pts.map((p) => p[0]), ys = pts.map((p) => p[1]);
+  const minY = Math.min(...ys), maxY = Math.max(...ys), span = (maxY - minY) || 1;
+  const W = 640, H = 180, P = 8;
+  const path = pts.map((p, i) => {
+    const x = P + (i / (pts.length - 1)) * (W - 2 * P);
+    const y = H - P - ((p[1] - minY) / span) * (H - 2 * P);
+    return `${i ? 'L' : 'M'}${x.toFixed(1)},${y.toFixed(1)}`;
+  }).join(' ');
+  const first = ys[0], last = ys[ys.length - 1];
+  const up = last >= first;
+  el.innerHTML = `<svg viewBox="0 0 ${W} ${H}" style="width:100%;height:auto" role="img" aria-label="30-day price chart">
+    <path d="${path}" fill="none" stroke="${up ? '#4ade80' : '#f87171'}" stroke-width="2"/></svg>
+    <p class="muted">30d range: ${fmtUSD(minY)} – ${fmtUSD(maxY)} · ${up ? 'up' : 'down'} ${fmtPct((last / first - 1) * 100)} over 30 days</p>`;
+}
+
+function renderResults(coin, mint, extras, onchain, scored) {
+  const md = coin.market_data || {};
+  const price = md.current_price?.usd;
+  const chg24 = md.price_change_percentage_24h;
+  $('results').classList.remove('hidden');
+  $('coinHead').innerHTML = `<div class="coin-head">
+      <img src="${esc(coin.image?.large || coin.image?.small || '')}" alt="${esc(coin.name)}" onerror="this.style.display='none'">
+      <div><h2 style="margin:0">${esc(coin.name)} (${esc((coin.symbol || '').toUpperCase())})</h2>
+      <p class="muted" style="margin:2px 0">Rank #${coin.market_cap_rank ?? '—'} · ${esc((coin.categories || []).slice(0, 3).join(', ') || 'Solana token')}
+      · <a href="${cgCoinUrl(coin.id)}" target="_blank" rel="noopener">CoinGecko page</a>${mint ? ` · <a href="https://www.geckoterminal.com/solana/tokens/${mint}" target="_blank" rel="noopener">GeckoTerminal</a>` : ''}</p></div>
+      <div style="margin-left:auto;text-align:right"><div class="price">${fmtUSD(price)}</div>
+      <div class="chg ${chg24 >= 0 ? 'up' : 'down'}">${fmtPct(chg24)} (24h)</div></div>
+    </div>
+    <div class="kv">
+      <div><div class="k">Market cap</div><div class="v">${fmtUSD(md.market_cap?.usd, 0)}</div></div>
+      <div><div class="k">24h volume</div><div class="v">${fmtUSD(md.total_volume?.usd, 0)}</div></div>
+      <div><div class="k">FDV</div><div class="v">${fmtUSD(md.fully_diluted_valuation?.usd, 0)}</div></div>
+      <div><div class="k">ATH</div><div class="v">${fmtUSD(md.ath?.usd)}</div></div>
+      <div><div class="k">Circulating supply</div><div class="v">${fmtNum(md.circulating_supply)}</div></div>
+      <div><div class="k">Total supply</div><div class="v">${fmtNum(md.total_supply)}</div></div>
+    </div>`;
+  $('chartSrc').href = cgCoinUrl(coin.id);
+  renderChart(extras.chart);
+
+  const v = scored.verdict;
+  const vTitle = v === 'pass' ? 'PASS — worth a deeper look' : v === 'caution' ? 'CAUTION — mixed signals' : 'AVOID — multiple red flags';
+  const vBody = v === 'pass'
+    ? 'No hard red flags in the live data. This is not a buy signal — verify the team, the tokenomics and the onchain holders before any decision.'
+    : v === 'caution'
+      ? 'Some checks warn. Read the flagged rows below before deciding — the risk is specific, not generic.'
+      : 'Several checks flag serious risk (illiquidity, heavy drawdown, dilution or concentration). Treat as high-risk until those facts change.';
+  $('verdict').className = `verdict ${v}`;
+  $('verdict').innerHTML = `<h2>${vTitle}</h2><p>${vBody}</p><p class="muted">${scored.bad} risk flag(s) · ${scored.warn} watch flag(s) · ${scored.checks.length} checks · Deterministic rules over live CoinGecko data — not financial advice.</p>`;
+
+  $('checks').querySelector('tbody').innerHTML = scored.checks.map((c) => `<tr>
+    <td>${esc(c.label)}</td><td>${esc(c.value)}</td><td>${badge(c.verdict)}</td>
+    <td><a href="${esc(c.sourceUrl)}" target="_blank" rel="noopener">${esc(c.source)}</a></td></tr>`).join('');
+
+  $('comparables').innerHTML = extras.comparables.length
+    ? `<table><thead><tr><th>Token</th><th>Price</th><th>Market cap</th><th>24h</th><th>7d</th></tr></thead><tbody>${
+      extras.comparables.map((c) => `<tr><td><a href="${cgCoinUrl(c.id)}" target="_blank" rel="noopener">${esc(c.name)} (${esc(c.symbol.toUpperCase())})</a></td><td>${fmtUSD(c.current_price)}</td><td>${fmtUSD(c.market_cap, 0)}</td><td class="chg ${c.price_change_percentage_24h >= 0 ? 'up' : 'down'}">${fmtPct(c.price_change_percentage_24h)}</td><td class="chg ${c.price_change_percentage_7d_in_currency >= 0 ? 'up' : 'down'}">${fmtPct(c.price_change_percentage_7d_in_currency)}</td></tr>`).join('')}</tbody></table>`
+    : '<p class="muted">Comparables unavailable.</p>';
+
+  const oc = onchain || {};
+  $('onchain').innerHTML = `
+    <p><strong>Network:</strong> Solana · <strong>Mint:</strong> <code>${esc(mint || '—')}</code></p>
+    ${oc.note ? `<p class="muted">${esc(oc.note)}</p>` : ''}
+    ${oc.token?.data?.attributes ? `<p>Onchain name: ${esc(oc.token.data.attributes.name || '')} · FDV (onchain): ${fmtUSD(oc.token.data.attributes.fdv_usd, 0)} · Market cap (onchain): ${fmtUSD(oc.token.data.attributes.market_cap_usd, 0)}</p>` : ''}
+    ${oc.pools?.length ? `<p>Top pool: <a href="https://www.geckoterminal.com/solana/pools/${esc(oc.pools[0].id)}" target="_blank" rel="noopener">${esc(oc.pools[0].attributes?.name || oc.pools[0].id)}</a> — liquidity ${fmtUSD(oc.pools[0].attributes?.reserve_in_usd, 0)}</p>` : '<p class="muted">Pool data unavailable (needs Analyst key).</p>'}
+    ${oc.holders ? `<p>Top holders loaded (${Array.isArray(oc.holders) ? oc.holders.length : '—'} entries).</p>` : '<p class="muted">Top-holder data unavailable (needs Analyst key).</p>'}
+    <p class="src">Source: <a href="https://docs.coingecko.com/reference/onchain-introduction" target="_blank" rel="noopener">CoinGecko Onchain API</a> · Pools on <a href="https://www.geckoterminal.com/" target="_blank" rel="noopener">GeckoTerminal</a></p>`;
+
+  buildMemo(coin, mint, scored);
+}
+
+function buildMemo(coin, mint, scored) {
+  const md = coin.market_data || {};
+  const v = scored.verdict;
+  const title = v === 'pass' ? 'PASS — worth a deeper look' : v === 'caution' ? 'CAUTION — mixed signals' : 'AVOID — multiple red flags';
+  const lines = scored.checks.map((c) => `- ${c.label}: ${c.value} [${c.source}](${c.sourceUrl}) — ${c.verdict.toUpperCase()}`).join('\n');
+  currentMemoMd = `# Due-diligence memo: ${coin.name} (${(coin.symbol || '').toUpperCase()})\n\n` +
+    `**Verdict: ${title}** — ${scored.bad} risk flag(s), ${scored.warn} watch flag(s) across ${scored.checks.length} checks.\n\n` +
+    `Price: [${fmtUSD(md.current_price?.usd)}](${cgCoinUrl(coin.id)}) · 24h: ${fmtPct(md.price_change_percentage_24h)} · ` +
+    `Market cap: [${fmtUSD(md.market_cap?.usd, 0)}](${cgCoinUrl(coin.id)}) · 24h volume: ${fmtUSD(md.total_volume?.usd, 0)} · ` +
+    `ATH: ${fmtUSD(md.ath?.usd)} · Rank: #${coin.market_cap_rank ?? '—'}\n\n` +
+    (mint ? `Solana mint: \`${mint}\` · [GeckoTerminal](https://www.geckoterminal.com/solana/tokens/${mint})\n\n` : '') +
+    `## Checks\n${lines}\n\n` +
+    `## Notes\n- Every figure above links to its CoinGecko source. "Unknown" means the data needs an Analyst API key — it is not guessed.\n` +
+    `- Data: [CoinGecko API](https://www.coingecko.com/en/api) · Generated ${new Date().toISOString().slice(0, 10)} by DD Lens.\n` +
+    `- Not financial advice. Do your own research.\n`;
+  $('memo').innerHTML = esc(currentMemoMd)
+    .replace(/\[([^\]]+)\]\((https?:[^)]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>');
+}
+
+/* ---- Main analyse flow -------------------------------------------------- */
+async function analyse(query) {
+  const status = $('status');
+  status.className = 'status'; status.textContent = 'Fetching live CoinGecko data…';
+  $('results').classList.add('hidden');
+  try {
+    const { coin, mint } = await resolveToken(query);
+    currentCoin = coin;
+    status.textContent = `Found ${coin.name} (${(coin.symbol || '').toUpperCase()}). Loading chart, comparables and onchain data…`;
+    const extras = await fetchExtras(coin);
+    const onchain = await fetchOnchain(mint);
+    const scored = buildChecks(coin, extras.chart, onchain);
+    renderResults(coin, mint, extras, onchain, scored);
+    status.textContent = '';
+  } catch (e) {
+    status.className = 'status err';
+    status.textContent = e.code === 429
+      ? 'CoinGecko rate limit reached (free tier). Wait a minute and try again.'
+      : (e.message || 'Analysis failed. Try again.');
+  }
+}
+
+/* ---- Wallet (Phantom, read-only) ---------------------------------------- */
+async function connectWallet() {
+  const out = $('holdings'), addr = $('walletAddr');
+  try {
+    const sol = window.solana;
+    if (!sol || !sol.isPhantom) { out.innerHTML = '<p class="muted">Phantom wallet not detected in this browser. Install Phantom to use this feature — the analysis above works without a wallet.</p>'; return; }
+    const res = await sol.connect();
+    const pubkey = res.publicKey.toString();
+    addr.textContent = pubkey.slice(0, 6) + '…' + pubkey.slice(-4);
+    out.innerHTML = '<p class="muted">Reading SPL token accounts from the public Solana RPC…</p>';
+    const rpc = await fetch(SOL_RPC, { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'getTokenAccountsByOwner',
+        params: [pubkey, { programId: 'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA' }, { encoding: 'jsonParsed' }] }) }).then((r) => r.json());
+    const accounts = ((rpc.result && rpc.result.value) || []).map((a) => a.account.data.parsed.info)
+      .filter((i) => Number(i.tokenAmount.uiAmount) > 0);
+    if (!accounts.length) { out.innerHTML = '<p class="muted">No SPL token balances found for this wallet.</p>'; return; }
+    const rows = [];
+    for (const a of accounts.slice(0, 25)) {
+      let name = a.mint.slice(0, 8) + '…', price = null, coinId = null;
+      try {
+        const c = await cg(`/coins/solana/contract/${a.mint}`);
+        if (c && c.id) { name = `${c.name} (${(c.symbol || '').toUpperCase()})`; coinId = c.id; price = c.market_data?.current_price?.usd ?? null; }
+      } catch { /* keep mint + unknown price */ }
+      rows.push({ name, mint: a.mint, amount: Number(a.tokenAmount.uiAmount), price, coinId });
+    }
+    const total = rows.reduce((s, r) => s + (r.price ? r.price * r.amount : 0), 0);
+    out.innerHTML = `<table><thead><tr><th>Token</th><th>Balance</th><th>Price</th><th>Value</th></tr></thead><tbody>${
+      rows.map((r) => `<tr><td>${r.coinId ? `<a href="${cgCoinUrl(r.coinId)}" target="_blank" rel="noopener">${esc(r.name)}</a>` : esc(r.name)}</td><td>${fmtNum(r.amount)}</td><td>${fmtUSD(r.price)}</td><td>${r.price ? fmtUSD(r.price * r.amount) : '—'}</td></tr>`).join('')}</tbody></table>
+      <p><strong>Valued total: ${fmtUSD(total)}</strong> <span class="muted">(tokens without a CoinGecko price are not counted)</span></p>
+      <p class="src">Prices: <a href="https://www.coingecko.com/en/api" target="_blank" rel="noopener">CoinGecko API</a> · Balances: Solana public RPC · Read-only, no transaction was signed.</p>`;
+  } catch (e) {
+    out.innerHTML = `<p class="status err">Wallet connection failed: ${esc(e.message || e)}</p>`;
+  }
+}
+
+/* ---- Trending, settings, wiring ----------------------------------------- */
+async function loadTrending() {
+  try {
+    const t = await cg('/search/trending');
+    $('trending').innerHTML = (t.coins || []).slice(0, 7).map((c) => {
+      const it = c.item || {};
+      return `<button data-q="${esc(it.symbol || it.id)}"><img src="${esc(it.thumb || '')}" alt="" onerror="this.style.display='none'">${esc(it.name || it.id)} (${esc((it.symbol || '').toUpperCase())})</button>`;
+    }).join('');
+    $('trending').querySelectorAll('button').forEach((b) => b.addEventListener('click', () => { $('q').value = b.dataset.q; analyse(b.dataset.q); }));
+  } catch { $('trending').innerHTML = '<p class="muted">Trending unavailable right now.</p>'; }
+}
+
+function refreshKeyPill() {
+  const pill = $('keyPill');
+  if (getKey()) { pill.textContent = 'Analyst API key set — onchain data on'; pill.classList.add('on'); }
+  else { pill.textContent = 'No API key — free data mode'; pill.classList.remove('on'); }
+}
+
+$('go').addEventListener('click', () => analyse($('q').value));
+$('q').addEventListener('keydown', (e) => { if (e.key === 'Enter') analyse($('q').value); });
+document.querySelectorAll('.examples button').forEach((b) => b.addEventListener('click', () => { $('q').value = b.dataset.q; analyse(b.dataset.q); }));
+$('copyMemo').addEventListener('click', async () => {
+  try { await navigator.clipboard.writeText(currentMemoMd); $('copyMemo').textContent = 'Copied!'; setTimeout(() => { $('copyMemo').textContent = 'Copy memo as Markdown'; }, 2000); }
+  catch { $('copyMemo').textContent = 'Copy failed — select the memo text manually'; }
+});
+$('dlMemo').addEventListener('click', () => {
+  const name = (currentCoin ? currentCoin.id : 'memo') + '-dd-memo.md';
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([currentMemoMd], { type: 'text/markdown' }));
+  a.download = name; a.click(); URL.revokeObjectURL(a.href);
+});
+$('saveKey').addEventListener('click', () => {
+  const v = $('apiKey').value.trim();
+  if (!v) { $('keyStatus').textContent = 'Paste a key first.'; return; }
+  try { localStorage.setItem(LS_KEY, v); } catch { /* storage unavailable */ }
+  $('apiKey').value = ''; refreshKeyPill();
+  $('keyStatus').textContent = 'Key saved in this browser only. Re-run an analysis to load onchain data.';
+});
+$('clearKey').addEventListener('click', () => {
+  try { localStorage.removeItem(LS_KEY); } catch { /* ignore */ }
+  refreshKeyPill(); $('keyStatus').textContent = 'Key removed.';
+});
+$('testKey').addEventListener('click', async () => {
+  const k = $('apiKey').value.trim() || getKey();
+  if (!k) { $('keyStatus').textContent = 'Paste a key first.'; return; }
+  $('keyStatus').textContent = 'Testing key against the Onchain API…';
+  try {
+    const res = await fetch(`${CG_PRO}/onchain/networks/solana/tokens/EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v`, { headers: { 'x-cg-pro-api-key': k } });
+    if (res.ok) { $('keyStatus').textContent = 'Key works — onchain data is available.'; if ($('apiKey').value.trim()) $('saveKey').click(); }
+    else $('keyStatus').textContent = `Key test failed (HTTP ${res.status}). Check the key and try again.`;
+  } catch (e) { $('keyStatus').textContent = 'Key test failed: ' + e.message; }
+});
+$('connectWallet').addEventListener('click', connectWallet);
+
+refreshKeyPill();
+loadTrending();
