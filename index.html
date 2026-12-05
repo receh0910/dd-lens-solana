@@ -91,9 +91,10 @@
 
   <section class="card">
     <h2>Your Solana wallet</h2>
-    <p class="muted">Connect Phantom to value your SPL holdings with live CoinGecko prices. Read-only — the app never asks you to sign a transaction.</p>
+    <p class="muted">Connect Phantom to value your SOL and SPL holdings with live CoinGecko prices. Read-only — the app never asks you to sign a transaction. Returning users reconnect automatically if Phantom already trusts this site.</p>
     <div class="wallet-row">
       <button id="connectWallet" class="btn">Connect Phantom wallet</button>
+      <button id="disconnectWallet" class="btn danger hidden">Disconnect</button>
       <span id="walletAddr" class="muted"></span>
     </div>
     <div id="holdings"></div>

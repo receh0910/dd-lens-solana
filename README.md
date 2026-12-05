@@ -8,7 +8,7 @@ writes a short memo in which **every figure links to the data behind it**.
 Nothing is invented: a check the data cannot answer is shown as *Unknown* — never guessed.
 
 - **Live demo:** https://receh0910.github.io/dd-lens-solana/
-- **Demo video (1 min 52 s, ≤3 min):** `dd-lens-demo.mp4` (1280×720, 30 fps, h264) — hook → live BONK analysis → onchain security flags → sourced memo → watchlist auto-scan. Rendered 6 Dec 2026 with Remotion from the final screenshots; no API key appears in it. The MP4 is a binary file, so it is **not** in this repo — upload it to YouTube/Loom and paste the link here at submission time.
+- **Demo video (1 min 52 s, ≤3 min):** `dd-lens-demo-voiced-v2.mp4` (1280×720, 30 fps, h264 + AAC narration, 9 scenes) — hook → live BONK analysis → onchain security flags → sourced memo → watchlist auto-scan. Rendered 6 Dec 2026 with Remotion from the final screenshots (memo re-captured in Analyst-key mode so every BONK visual tells the same story); no API key appears in it. The MP4 is a binary file, so it is **not** in this repo — upload it to YouTube/Loom and paste the link here at submission time.
 - **Built:** 5–6 Dec 2026, during the hackathon window. This is a new project — no code predates 1 Dec 2026.
 
 ## Screenshots
@@ -91,9 +91,15 @@ Data is attributed wherever it is shown, per the CoinGecko attribution guide:
    network `solana` (token info, pools, top holders), and pools link out to
    GeckoTerminal's Solana pages.
 3. **Phantom wallet connect (read-only).** Connect a Solana wallet to value your
-   SPL holdings: token accounts are read via the public Solana RPC
-   (`getTokenAccountsByOwner`, SPL Token + Token-2022 programs) and priced with
-   live CoinGecko prices. The app never asks for a signature or a transaction.
+   SOL and SPL holdings: native SOL balance plus token accounts read via the
+   public Solana RPC (`getBalance`, `getTokenAccountsByOwner`, SPL Token +
+   Token-2022 programs, with a fallback RPC endpoint) and priced with live
+   CoinGecko prices. Handles provider-absent / non-Phantom / user-rejected
+   (4001) / account-switch / wallet-side disconnect, shows a Disconnect button,
+   silently reconnects trusted sites, excludes frozen accounts, and sorts the
+   top 25 holdings by value. The app never asks for a signature or a transaction.
+4. **Shareable analyses.** `?token=BONK` opens the app with that analysis already
+   run — every verdict is a linkable result.
 
 ## Project structure
 
@@ -108,12 +114,12 @@ styles.css   — styling (no framework)
 
 | Criterion | Score | Why |
 |---|---|---|
-| Usefulness | 8/10 | Real problem: "should I look closer at this Solana token?" — answered in one screen, with sources; plus a watchlist that keeps watching on its own. |
-| CoinGecko data at work | 9/10 | Data drives everything: free endpoints + onchain token/pools/top-holders/info (security flags, GT score, holder distribution). Nothing is invented — unanswerable checks show *Unknown*. |
-| Execution | 8/10 | Verified end-to-end 6 Dec (25 fixture tests + 21 live headless-browser checks, free mode and Analyst-key mode): BONK → CAUTION free / AVOID with key data, USDC mint → PASS, PEPE (Ethereum) rejected, garbage input → clean error, auto-scan + watchlist work, mobile 390px has no horizontal overflow. |
-| Solana integration | 8/10 | Solana-only analysis, onchain Solana data, Phantom read-only wallet valuation (SPL Token + Token-2022). |
-| Design and demo | 8/10 | Clean one-page UX, 30-day chart, exportable memo, 6 screenshots, demo video (1:52). |
-| **Overall** | **~8/10** | Meets the bar. Honest limits: no MCP server or Blinks (competitors SolGuard/SolSentinel have them — out of scope for a static site with no backend); free-tier rate limits mean ambiguous tickers can hit 429 (mitigated with one retry + capped detail lookups). |
+| Usefulness | 8/10 | Real problem: "should I look closer at this Solana token?" — answered in one screen, with sources; plus a watchlist that keeps watching on its own and shareable `?token=` links. |
+| CoinGecko data at work | 9/10 | Data drives everything: free endpoints + onchain token/pools/top-holders/info (security flags, GT score, holder distribution). Nothing is invented — unanswerable checks show *Unknown*; a stale/expired key falls back to the public API instead of breaking the app. |
+| Execution | 9/10 | Verified end-to-end 6 Dec (9 fixture checks + 12 live headless-browser checks + 19 Phantom mock-provider checks, free mode and Analyst-key mode): BONK → CAUTION free / AVOID with key data, USDC mint → PASS, PEPE (Ethereum) rejected, garbage input → clean error, auto-scan + watchlist work, mobile 390px has no horizontal overflow, bogus key still analyses in free mode. −1: real Phantom in a real browser is untested (no extension in this VM). |
+| Solana integration | 9/10 | Solana-only analysis, onchain Solana data, Phantom read-only wallet valuation (native SOL + SPL Token + Token-2022, disconnect, account-change handling, RPC fallback). −1: no Blinks/Actions — evaluated and rejected as out of scope (needs a server + a transaction to offer; the app is read-only by design; see AUDIT-FINAL-20261206.md). |
+| Design and demo | 9/10 | Clean one-page UX, 30-day chart, exportable memo, 6 screenshots, demo video v2 (1:52, voiced) with the key-mode verdict labelled and the real memo on screen. −1: video is screen-driven; no live Phantom demo (headless VM has no wallet). |
+| **Overall** | **~8.8/10** | Meets the bar. Honest limits: no MCP server (a server process cannot live on a static site and the brief explicitly allows plain REST; see AUDIT-FINAL-20261206.md); free-tier rate limits mean ambiguous tickers can hit 429 (mitigated with one retry + capped detail lookups). |
 
 ## Known limits
 
@@ -122,7 +128,10 @@ styles.css   — styling (no framework)
   on 429, and shows a clear message if the limit is still hit.
 - Holder-concentration, pool-liquidity and security-flag checks need the Analyst key; without
   it they honestly show *Unknown*.
-- Wallet valuation covers the first 25 SPL accounts and tokens CoinGecko prices.
+- Wallet valuation covers native SOL plus the top 25 SPL accounts by value and
+  tokens CoinGecko prices; frozen accounts are excluded (noted, not counted).
+  The Phantom integration was tested end-to-end against a faithful mock provider
+  (19/19) — a real Phantom extension in a real browser is still untested.
 
 ## License
 

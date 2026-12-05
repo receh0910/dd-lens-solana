@@ -9,7 +9,10 @@
 
 const CG_PUBLIC = 'https://api.coingecko.com/api/v3';
 const CG_PRO = 'https://pro-api.coingecko.com/api/v3';
-const SOL_RPC = 'https://api.mainnet-beta.solana.com';
+const SOL_RPC_ENDPOINTS = [
+  'https://api.mainnet-beta.solana.com',
+  'https://solana-rpc.publicnode.com',
+];
 const LS_KEY = 'ddlens_cg_key';
 
 const $ = (id) => document.getElementById(id);
@@ -38,6 +41,15 @@ async function cg(path, { needKey = false } = {}) {
   for (let attempt = 0; attempt < 2; attempt++) {
     const res = await fetch(base + path, { headers: key ? { 'x-cg-pro-api-key': key } : {} });
     if (res.status === 429 && attempt === 0) { await new Promise((r) => setTimeout(r, 6000)); continue; }
+    if (res.status === 401 && key) {
+      // A stale/expired key must not break the whole app: onchain endpoints
+      // genuinely need the key, but free endpoints can fall back to the
+      // public API without it (and the user can fix the key in Settings).
+      if (needKey) { const e = new Error('CoinGecko API key rejected (HTTP 401). Check the key in Settings — free data still works.'); e.code = 401; throw e; }
+      const pub = await fetch(CG_PUBLIC + path);
+      if (!pub.ok) { const e = new Error(`CoinGecko ${pub.status} on ${path}`); e.code = pub.status; e.path = path; throw e; }
+      return pub.json();
+    }
     if (!res.ok) {
       const e = new Error(`CoinGecko ${res.status} on ${path}`);
       e.code = res.status; e.path = path; throw e;
@@ -467,48 +479,158 @@ async function scanTrending() {
   st.textContent = `Scan complete: ${n} trending tokens checked, one at a time. Click a token to open its full memo.`;
 }
 
-/* ---- Wallet (Phantom, read-only) ---------------------------------------- */
-async function connectWallet() {
+/* ---- Wallet (Phantom, read-only) ----------------------------------------
+ * Phantom's canonical provider is window.phantom.solana (v22+); window.solana
+ * is the legacy location, and other Solana wallets inject window.solana too —
+ * so detection prefers the Phantom namespace and checks isPhantom. The app
+ * never asks for a signature or a transaction: it only reads public balances
+ * via the Solana JSON-RPC and prices them with CoinGecko.
+ * Handled explicitly: provider absent, non-Phantom wallet, user rejection
+ * (code 4001), account switch, wallet-side disconnect, RPC failure (with a
+ * fallback endpoint), frozen accounts, native SOL balance, and silent
+ * reconnect for already-trusted sites (connect({onlyIfTrusted:true})). */
+let walletProvider = null;
+let walletPubkey = null;
+let walletListenersAttached = false;
+const mintPriceCache = new Map();
+
+function getPhantomProvider() {
+  const cand = (window.phantom && window.phantom.solana) || window.solana;
+  return cand && cand.isPhantom ? cand : null;
+}
+function hasOtherSolanaWallet() {
+  return !!(window.solana || (window.phantom && window.phantom.solana));
+}
+function shortAddr(pk) { return pk.slice(0, 6) + '…' + pk.slice(-4); }
+
+/* One JSON-RPC call, trying each public endpoint in turn with a timeout.
+ * A JSON-RPC error object is a failure, not an empty result — callers must
+ * never mistake it for "no accounts". */
+async function rpcCall(method, params, timeoutMs = 15000) {
+  let lastErr = null;
+  for (const url of SOL_RPC_ENDPOINTS) {
+    try {
+      const res = await fetch(url, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }),
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+      if (!res.ok) throw new Error(`Solana RPC HTTP ${res.status} from ${new URL(url).hostname}`);
+      const j = await res.json();
+      if (j.error) throw new Error(`Solana RPC error: ${j.error.message || ('code ' + j.error.code)}`);
+      return j.result;
+    } catch (e) { lastErr = e; }
+  }
+  throw lastErr || new Error('Solana RPC unreachable');
+}
+
+async function coinByMint(mint) {
+  if (mintPriceCache.has(mint)) return mintPriceCache.get(mint);
+  const c = await cg(`/coins/solana/contract/${mint}`);
+  mintPriceCache.set(mint, c);
+  return c;
+}
+
+function clearWalletUI(note) {
+  walletPubkey = null;
+  $('walletAddr').textContent = '';
+  $('holdings').innerHTML = note ? `<p class="muted">${esc(note)}</p>` : '';
+  const d = $('disconnectWallet'); if (d) d.classList.add('hidden');
+}
+
+function attachWalletListeners(provider) {
+  if (walletListenersAttached || !provider || typeof provider.on !== 'function') return;
+  walletListenersAttached = true;
+  provider.on('accountChanged', (pk) => {
+    if (!pk) { clearWalletUI('Wallet disconnected.'); return; }
+    const next = pk.toString();
+    if (next !== walletPubkey) loadHoldings(next);
+  });
+  provider.on('disconnect', () => clearWalletUI('Wallet disconnected. Connect again to value your holdings.'));
+}
+
+async function loadHoldings(pubkey) {
   const out = $('holdings'), addr = $('walletAddr');
+  walletPubkey = pubkey;
+  addr.textContent = shortAddr(pubkey);
+  const d = $('disconnectWallet'); if (d) d.classList.remove('hidden');
+  out.innerHTML = '<p class="muted">Reading SOL and SPL token accounts from the public Solana RPC…</p>';
   try {
-    const sol = window.solana;
-    if (!sol || !sol.isPhantom) { out.innerHTML = '<p class="muted">Phantom wallet not detected in this browser. Install Phantom to use this feature — the analysis above works without a wallet.</p>'; return; }
-    const res = await sol.connect();
-    const pubkey = res.publicKey.toString();
-    addr.textContent = pubkey.slice(0, 6) + '…' + pubkey.slice(-4);
-    out.innerHTML = '<p class="muted">Reading SPL token accounts from the public Solana RPC…</p>';
-    const TOKEN_PROGRAMS = [
-      'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA', // SPL Token
-      'TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb', // Token-2022
-    ];
+    const [balRes, ...tokenResults] = await Promise.all([
+      rpcCall('getBalance', [pubkey]).catch(() => null),
+      ...['TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA', // SPL Token
+         'TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb'  // Token-2022
+      ].map((programId) => rpcCall('getTokenAccountsByOwner', [pubkey, { programId }, { encoding: 'jsonParsed' }])),
+    ]);
     const accounts = [];
-    for (const programId of TOKEN_PROGRAMS) {
-      const rpc = await fetch(SOL_RPC, { method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'getTokenAccountsByOwner',
-          params: [pubkey, { programId }, { encoding: 'jsonParsed' }] }) }).then((r) => r.json());
-      for (const a of ((rpc.result && rpc.result.value) || [])) {
-        const info = a.account.data.parsed.info;
-        if (Number(info.tokenAmount.uiAmount) > 0) accounts.push(info);
+    let frozenSkipped = 0;
+    for (const r of tokenResults) {
+      for (const a of ((r && r.value) || [])) {
+        const info = a.account && a.account.data && a.account.data.parsed && a.account.data.parsed.info;
+        if (!info || !info.mint) continue;
+        if (info.state && info.state !== 'initialized') { frozenSkipped++; continue; } // frozen: funds locked by issuer
+        if (Number(info.tokenAmount && info.tokenAmount.uiAmount) > 0) accounts.push(info);
       }
     }
-    if (!accounts.length) { out.innerHTML = '<p class="muted">No SPL token balances found for this wallet.</p>'; return; }
+    // Native SOL balance (not an SPL account, so it is not in the lists above).
+    // getBalance returns { context, value: lamports } — the number is inside .value.
+    let solAmount = 0, solPrice = null;
+    const lamports = balRes && typeof balRes.value === 'number' ? balRes.value : null;
+    if (lamports != null) {
+      solAmount = lamports / 1e9;
+      try { const s = await coinDetail('solana'); solPrice = s.market_data?.current_price?.usd ?? null; } catch { /* price unknown, amount still shown */ }
+    }
     const rows = [];
-    for (const a of accounts.slice(0, 25)) {
+    if (solAmount > 0) rows.push({ name: 'Solana (SOL)', mint: null, amount: solAmount, price: solPrice, coinId: 'solana' });
+    for (const a of accounts) {
       let name = a.mint.slice(0, 8) + '…', price = null, coinId = null;
       try {
-        const c = await cg(`/coins/solana/contract/${a.mint}`);
+        const c = await coinByMint(a.mint);
         if (c && c.id) { name = `${c.name} (${(c.symbol || '').toUpperCase()})`; coinId = c.id; price = c.market_data?.current_price?.usd ?? null; }
       } catch { /* keep mint + unknown price */ }
       rows.push({ name, mint: a.mint, amount: Number(a.tokenAmount.uiAmount), price, coinId });
     }
-    const total = rows.reduce((s, r) => s + (r.price ? r.price * r.amount : 0), 0);
+    rows.sort((x, y) => ((y.price || 0) * y.amount) - ((x.price || 0) * x.amount));
+    if (!rows.length) { out.innerHTML = '<p class="muted">No SOL or SPL token balances found for this wallet.</p>'; return; }
+    const shown = rows.slice(0, 25);
+    const total = shown.reduce((s, r) => s + (r.price ? r.price * r.amount : 0), 0);
     out.innerHTML = `<table><thead><tr><th>Token</th><th>Balance</th><th>Price</th><th>Value</th></tr></thead><tbody>${
-      rows.map((r) => `<tr><td>${r.coinId ? `<a href="${cgCoinUrl(r.coinId)}" target="_blank" rel="noopener">${esc(r.name)}</a>` : esc(r.name)}</td><td>${fmtNum(r.amount)}</td><td>${fmtUSD(r.price)}</td><td>${r.price ? fmtUSD(r.price * r.amount) : '—'}</td></tr>`).join('')}</tbody></table>
-      <p><strong>Valued total: ${fmtUSD(total)}</strong> <span class="muted">(tokens without a CoinGecko price are not counted)</span></p>
+      shown.map((r) => `<tr><td>${r.coinId ? `<a href="${cgCoinUrl(r.coinId)}" target="_blank" rel="noopener">${esc(r.name)}</a>` : esc(r.name)}</td><td>${fmtNum(r.amount)}</td><td>${fmtUSD(r.price)}</td><td>${r.price ? fmtUSD(r.price * r.amount) : '—'}</td></tr>`).join('')}</tbody></table>
+      <p><strong>Valued total: ${fmtUSD(total)}</strong> <span class="muted">(tokens without a CoinGecko price are not counted${rows.length > 25 ? `; showing top 25 of ${rows.length}` : ''})</span></p>
+      ${frozenSkipped ? `<p class="muted">${frozenSkipped} frozen account(s) excluded — funds locked by the issuer.</p>` : ''}
       <p class="src">Prices: <a href="https://www.coingecko.com/en/api" target="_blank" rel="noopener">CoinGecko API</a> · Balances: Solana public RPC · Read-only, no transaction was signed.</p>`;
   } catch (e) {
+    out.innerHTML = `<p class="status err">Could not read wallet balances: ${esc(e.message || e)} — the Solana RPC is unavailable right now. Your wallet was not disconnected; try again in a moment.</p>`;
+  }
+}
+
+async function connectWallet() {
+  const out = $('holdings');
+  const provider = getPhantomProvider();
+  if (!provider) {
+    out.innerHTML = hasOtherSolanaWallet()
+      ? '<p class="muted">A non-Phantom Solana wallet was detected in this browser. DD Lens only supports Phantom for now — install Phantom to use this feature. The analysis above works without a wallet.</p>'
+      : '<p class="muted">Phantom wallet not detected in this browser. Install Phantom to use this feature — the analysis above works without a wallet.</p>';
+    return;
+  }
+  try {
+    const res = await provider.connect();
+    walletProvider = provider;
+    attachWalletListeners(provider);
+    await loadHoldings(res.publicKey.toString());
+  } catch (e) {
+    if (e && e.code === 4001) {
+      out.innerHTML = '<p class="muted">You declined the wallet connection. Nothing was connected — the analysis above works without a wallet.</p>';
+      return;
+    }
     out.innerHTML = `<p class="status err">Wallet connection failed: ${esc(e.message || e)}</p>`;
   }
+}
+
+async function disconnectWallet() {
+  try { if (walletProvider && walletProvider.disconnect) await walletProvider.disconnect(); } catch { /* ignore */ }
+  walletProvider = null;
+  clearWalletUI('Wallet disconnected. Connect again to value your holdings.');
 }
 
 /* ---- Trending, settings, wiring ----------------------------------------- */
@@ -564,6 +686,8 @@ $('testKey').addEventListener('click', async () => {
   } catch (e) { $('keyStatus').textContent = 'Key test failed: ' + e.message; }
 });
 $('connectWallet').addEventListener('click', connectWallet);
+const disconnectBtn = $('disconnectWallet');
+if (disconnectBtn) disconnectBtn.addEventListener('click', disconnectWallet);
 const scanBtn = $('scanTrending');
 if (scanBtn) scanBtn.addEventListener('click', scanTrending);
 const addWatchBtn = $('addWatch');
@@ -585,3 +709,21 @@ setInterval(() => { if (loadWatch().length) recheckWatchlist(true); }, 10 * 60 *
 
 refreshKeyPill();
 loadTrending();
+
+// Shareable analysis links: ?token=BONK (or ?q=…) runs that analysis on load.
+// Never accept an API key via URL — keys stay in local storage only.
+const deepToken = new URLSearchParams(location.search).get('token') || new URLSearchParams(location.search).get('q');
+if (deepToken) { $('q').value = deepToken; analyse(deepToken); }
+
+// Silent reconnect: if this site was already trusted in Phantom, restore the
+// wallet without prompting. Throws (not trusted yet) are ignored on purpose.
+(async () => {
+  try {
+    const p = getPhantomProvider();
+    if (!p) return;
+    const res = await p.connect({ onlyIfTrusted: true });
+    walletProvider = p;
+    attachWalletListeners(p);
+    await loadHoldings(res.publicKey.toString());
+  } catch { /* not trusted yet — the user clicks Connect */ }
+})();
