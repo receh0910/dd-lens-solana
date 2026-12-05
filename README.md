@@ -8,7 +8,7 @@ writes a short memo in which **every figure links to the data behind it**.
 Nothing is invented: a check the data cannot answer is shown as *Unknown* — never guessed.
 
 - **Live demo:** https://receh0910.github.io/dd-lens-solana/
-- **Demo video (≤3 min):** `dd-lens-demo.mp4` — walkthrough: the problem → live BONK analysis → sourced memo → watchlist auto-scan. (YouTube/Loom link added at submission time; the MP4 is in this repo.)
+- **Demo video (1 min 52 s, ≤3 min):** `dd-lens-demo.mp4` (1280×720, 30 fps, h264) — hook → live BONK analysis → onchain security flags → sourced memo → watchlist auto-scan. Rendered 6 Dec 2026 with Remotion from the final screenshots; no API key appears in it. The MP4 is a binary file, so it is **not** in this repo — upload it to YouTube/Loom and paste the link here at submission time.
 - **Built:** 5–6 Dec 2026, during the hackathon window. This is a new project — no code predates 1 Dec 2026.
 
 ## Screenshots
@@ -112,7 +112,7 @@ styles.css   — styling (no framework)
 | CoinGecko data at work | 9/10 | Data drives everything: free endpoints + onchain token/pools/top-holders/info (security flags, GT score, holder distribution). Nothing is invented — unanswerable checks show *Unknown*. |
 | Execution | 8/10 | Verified end-to-end 6 Dec (25 fixture tests + 21 live headless-browser checks, free mode and Analyst-key mode): BONK → CAUTION free / AVOID with key data, USDC mint → PASS, PEPE (Ethereum) rejected, garbage input → clean error, auto-scan + watchlist work, mobile 390px has no horizontal overflow. |
 | Solana integration | 8/10 | Solana-only analysis, onchain Solana data, Phantom read-only wallet valuation (SPL Token + Token-2022). |
-| Design and demo | 8/10 | Clean one-page UX, 30-day chart, exportable memo, 3 screenshots, demo video. |
+| Design and demo | 8/10 | Clean one-page UX, 30-day chart, exportable memo, 6 screenshots, demo video (1:52). |
 | **Overall** | **~8/10** | Meets the bar. Honest limits: no MCP server or Blinks (competitors SolGuard/SolSentinel have them — out of scope for a static site with no backend); free-tier rate limits mean ambiguous tickers can hit 429 (mitigated with one retry + capped detail lookups). |
 
 ## Known limits
