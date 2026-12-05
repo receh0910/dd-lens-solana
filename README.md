@@ -8,7 +8,7 @@ writes a short memo in which **every figure links to the data behind it**.
 Nothing is invented: a check the data cannot answer is shown as *Unknown* — never guessed.
 
 - **Live demo:** https://receh0910.github.io/dd-lens-solana/
-- **Demo video (1 min 52 s, ≤3 min):** `dd-lens-demo-voiced-v2.mp4` (1280×720, 30 fps, h264 + AAC narration, 9 scenes) — hook → live BONK analysis → onchain security flags → sourced memo → watchlist auto-scan. Rendered 6 Dec 2026 with Remotion from the final screenshots (memo re-captured in Analyst-key mode so every BONK visual tells the same story); no API key appears in it. The MP4 is a binary file, so it is **not** in this repo — upload it to YouTube/Loom and paste the link here at submission time.
+- **Demo video (1 min 52 s, ≤3 min):** https://youtu.be/1nEDyGS9htQ (Unlisted, voiced narration, 1280×720, 30 fps, h264 + AAC, 9 scenes) — hook → live BONK analysis → onchain security flags → sourced memo → watchlist auto-scan. Rendered 6 Dec 2026 with Remotion from the final screenshots (memo re-captured in Analyst-key mode so every BONK visual tells the same story); no API key appears in it.
 - **Built:** 5–6 Dec 2026, during the hackathon window. This is a new project — no code predates 1 Dec 2026.
 
 ## Screenshots
